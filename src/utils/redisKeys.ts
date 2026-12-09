@@ -41,12 +41,8 @@ export const RedisKeys = {
     forumDmQueueProcess: () => 'forum_poll:process_dm_queue',
     /** 工單 7 天逾期自動關閉排程互斥鎖 */
     ticketAutoClose: () => 'ticket:auto_close',
-    /** 選舉排程狀態轉換互斥鎖 */
+    /** 選舉專案狀態寫入與轉換全域互斥鎖 (涵蓋狀態轉換、投票、撤銷、登記、抽籤與歸檔) */
     electionTransition: (projectId: string) => `election:transition:${projectId}`,
-    /** 選舉候選人登記互斥鎖 */
-    electionRegister: (threadId: string) => `election:register:${threadId}`,
-    /** 選舉平票抽籤同意互斥鎖 */
-    electionDraw: (projectId: string, electionName: string) => `election:draw:${projectId}:${electionName}`,
   },
 
   /**

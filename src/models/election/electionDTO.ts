@@ -124,10 +124,14 @@ export interface IElectionInstanceState {
   confirmedWinnerNumbers?: number[];
   /** 平票抽籤互動訊息 ID */
   drawMessageId?: string;
+  /** 平票抽籤同意截止時間戳 (毫秒，避免無限卡死) */
+  drawDeadlineAtMs?: number;
   /** 已同意抽籤的候選人 User ID 清單 */
   drawAgreedUserIds?: string[];
   /** 最終勝選者 User ID 清單 */
   finalWinnerUserIds?: string[];
+  /** 進入 ended 階段的時間戳 (毫秒，供重啟後補償排程判斷) */
+  endedAtMs?: number;
   /** 是否已完成結果公告與身分組替換 */
   resultAnnounced?: boolean;
   /** 是否已完成 /election_file 歸檔 */
@@ -214,4 +218,30 @@ export interface IElectionFileSetupDTO {
   action: ElectionAction;
   /** 歸檔論壇頻道 ID */
   channelId?: string;
+}
+
+/**
+ * 計票統計結果介面 (DTO)
+ */
+export interface IElectionVoteTallyResult {
+  /** 有效未退選的候選人清單 */
+  activeCandidates: IElectionCandidate[];
+  /** 各候選人得票數對照表 (key: candidateNumber, value: voteCount) */
+  counts: Map<number, number>;
+  /** 總有效票數 */
+  totalVotes: number;
+}
+
+/**
+ * 勝選者與平票拆解結果介面 (DTO)
+ */
+export interface IElectionWinnerResolution {
+  /** 確定勝選（嚴格高於門檻或無平票）之候選人清單 */
+  confirmedWinners: IElectionCandidate[];
+  /** 於最後席次門檻平票、須進行抽籤的候選人清單 */
+  tiedCandidates: IElectionCandidate[];
+  /** 平票候選人競爭的剩餘席次數 */
+  remainingSeats: number;
+  /** 最後一席門檻票數 */
+  cutoffVotes: number;
 }

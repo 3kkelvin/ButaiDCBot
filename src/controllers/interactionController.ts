@@ -48,6 +48,12 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
     return;
   }
 
+  // 7. 選舉撤銷投票按鈕
+  if (customId === 'election_vote_clear') {
+    await electionService.handleVoteClearButton(interaction);
+    return;
+  }
+
   console.warn(`[InteractionController] 未知的按鈕交互 ID: ${customId}`);
 }
 
@@ -92,7 +98,7 @@ export const setupInteractionController = (client: Client) => {
 
       // 1.7 處理字串選單交互 (匿名投票)
       if (interaction.isStringSelectMenu()) {
-        if (interaction.customId === 'election_vote') {
+        if (interaction.customId.startsWith('election_vote')) {
           await electionService.handleVoteSelectMenu(interaction);
         }
         return;
