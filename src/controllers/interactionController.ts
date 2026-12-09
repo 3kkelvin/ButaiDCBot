@@ -4,6 +4,7 @@ import { DiscordLogger } from '../utils/discordLogger';
 import { discordEventHandler } from '../utils/discordEventHandler';
 import { welcomeService } from '../services/welcomeService';
 import { ticketService } from '../services/ticketService';
+import { electionService } from '../services/electionService';
 
 /**
  * 分發按鈕交互請求至對應的業務服務層
@@ -26,6 +27,30 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
   // 3. 關閉工單按鈕
   if (customId.startsWith('ticket_close_')) {
     await ticketService.handleCloseButton(interaction);
+    return;
+  }
+
+  // 4. 選舉發起精靈按鈕
+  if (customId.startsWith('election_wiz_')) {
+    await electionService.handleWizardButton(interaction);
+    return;
+  }
+
+  // 5. 選舉候選人撤銷登記按鈕
+  if (customId.startsWith('election_withdraw:')) {
+    await electionService.handleWithdrawButton(interaction);
+    return;
+  }
+
+  // 6. 選舉平票同意抽籤按鈕
+  if (customId === 'election_draw_agree') {
+    await electionService.handleDrawAgreeButton(interaction);
+    return;
+  }
+
+  // 7. 選舉撤銷投票按鈕
+  if (customId === 'election_vote_clear') {
+    await electionService.handleVoteClearButton(interaction);
     return;
   }
 
@@ -52,6 +77,30 @@ export const setupInteractionController = (client: Client) => {
       // 1. 處理按鈕組件交互
       if (interaction.isButton()) {
         await handleButtonInteraction(interaction);
+        return;
+      }
+
+      // 1.5 處理 Modal 表單提交交互
+      if (interaction.isModalSubmit()) {
+        if (interaction.customId.startsWith('election_wiz_m')) {
+          await electionService.handleWizardModalSubmit(interaction);
+        }
+        return;
+      }
+
+      // 1.6 處理身分組多選選單交互
+      if (interaction.isRoleSelectMenu()) {
+        if (interaction.customId.startsWith('election_wiz_ping:')) {
+          await electionService.handleWizardRoleSelect(interaction);
+        }
+        return;
+      }
+
+      // 1.7 處理字串選單交互 (匿名投票)
+      if (interaction.isStringSelectMenu()) {
+        if (interaction.customId.startsWith('election_vote')) {
+          await electionService.handleVoteSelectMenu(interaction);
+        }
         return;
       }
 

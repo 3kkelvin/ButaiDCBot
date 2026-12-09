@@ -79,9 +79,9 @@ export class TicketService {
       throw new AppError('啟用工單功能時必須指定至少一個工單處理身分組 (roll)！', 400);
     }
 
-    // 組裝面板 Embed (完全依據需求文案且無 Emoji)
+    // 組裝面板 Embed
     const panelEmbed = new EmbedBuilder()
-      .setTitle('建立工单')
+      .setTitle('📨 建立工单')
       .setDescription('有任何需求，意见，投诉，询问都可以在这里申请')
       .setColor(0x3498db)
       .setFooter({ text: '點擊下方按鈕以開啟私人客服諮詢子區' });

@@ -9,13 +9,13 @@
 本系統嚴格遵循三層式軟體工程架構，各層職責清晰對稱，邊界明確：
 
 1. **表現層 (Presentation Layer - Controllers & Commands)**
-   * **成員**：`interactionController`、`messageController`、`guildMemberUpdateController`、`threadCreateController`、`guildMemberAddController`、`pingCommand`、`helpCommand`、`roleCommand`、`timeoutCommand`、`forumPollCommand`、`welcomeCommand`、`ticketCommand`、`backToTopCommand` 等。
+   * **成員**：`interactionController`、`messageController`、`guildMemberUpdateController`、`threadCreateController`、`threadUpdateController`、`guildMemberAddController`、`pingCommand`、`helpCommand`、`roleCommand`、`timeoutCommand`、`forumPollCommand`、`welcomeCommand`、`ticketCommand`、`backToTopCommand`、`electionCommand`、`electionStartCommand`、`electionFileCommand` 等。
    * **職責**：事件接收自治、請求路由分發、解析 Discord 互動與按鈕 (`isButton`) 上下文、組裝與渲染多媒體 UI (Embeds, Buttons, Components)。
 2. **業務邏輯層 (Business Logic Layer - Services)**
-   * **成員**：`pingService`、`helpService`、`roleService`、`timeoutService`、`cacheService`、`lockService`、`forumPollService`、`welcomeService`、`ticketService`、`threadService`、`pollService`。
-   * **職責**：商業邏輯運算、幫助說明反射與 10 行分頁計算、快取生命週期 (TTL/Promise Collapsing)、分散式鎖原子互斥控制、論壇貼文自動投票與 DM/頻道分流排程、新成員歡迎與 3 天按鈕清理、工單私人子區與結案歸檔、訊息回頂百分比定位。
+   * **成員**：`pingService`、`helpService`、`roleService`、`timeoutService`、`cacheService`、`lockService`、`forumPollService`、`welcomeService`、`ticketService`、`threadService`、`pollService`、`electionService`。
+   * **職責**：商業邏輯運算、幫助說明反射與 10 行分頁計算、快取生命週期 (TTL/Promise Collapsing)、分散式鎖原子互斥控制、論壇貼文自動投票與 DM/頻道分流排程、新成員歡迎與 3 天按鈕清理、工單私人子區與結案歸檔、訊息回頂百分比定位、選舉自動化排程與開票抽籤。
 3. **資料存取層 (Data Access Layer - Repositories)**
-   * **成員**：`webhookRepository`、`cacheRepository`、`threadRepository`、`forumPollRepository`、`welcomeRepository`、`ticketRepository`、`discordRepository`。
+   * **成員**：`webhookRepository`、`cacheRepository`、`threadRepository`、`forumPollRepository`、`welcomeRepository`、`ticketRepository`、`discordRepository`、`electionRepository`。
    * **職責**：底層持久化讀寫 (Supabase/PostgreSQL/Redis) 與外部 Discord Rest API 請求封裝（含全服成員快取與防擊穿保護）。
 
 ---
@@ -221,3 +221,14 @@ flowchart TD
   2. 支援 `progress` 百分比參數（例如 50、50%，範圍 1-100%，預設 100%）。
   3. 當進度為 100% 時，精確定位該頻道或貼文的第一則開頭訊息 (Starter Message / Earliest Message)。
   4. 當進度為 1-99% 時，採用 Discord Snowflake 時間軸插值定位法，以 O(1) 效率直接查詢該百分比位置最接近的歷史訊息跳轉連結。
+
+### E. 選舉自動化系統模組 (/election, /election_start, /election_file)
+* **指令**：
+  - `/election` (僅管理員)：建立、單獨覆蓋或清除單一選舉配置（支援 `election_tag` 區分同論壇多場選舉與東八區時程）。
+  - `/election_start` (僅 `manage_role` 或管理員)：透過 Button + Modal + RoleSelectMenu 四步驟精靈發起或終止選舉項目。
+  - `/election_file` (僅 `manage_role` 或管理員)：設定選舉結束 5 分鐘後自動歸檔記錄的論壇頻道。
+* **流程**：
+  1. 登記開始時自動將論壇頻道狀態字樣更新為 `【登记中】`，於公告頻道發起公告並建立鎖定的論壇公告帖。
+  2. 監聽 `Events.ThreadCreate` 與 `Events.ThreadUpdate`，命中 `election_tag` 後自動登記候選人編號並提供單次「撤销登记」按鈕；若未選標籤則於首則評論提醒，補上標籤 1 秒後自動登記。
+  3. 投票開始時將頻道狀態更新為 `【投票中】`，發送投票公告並建立鎖定的匿名投票所（支援 1~12 票多選、改票與「无」撤票）。
+  4. 投票結束時解除鎖定、頻道狀態更新為 `【已结束】`、自動計算 10 格進度條並刷新結果；若遇平票則觸發全員同意抽籤流程，結算 15 秒後發布結果並替換 `election_role` 成員，5 分鐘後歸檔至 `/election_file` 論壇。

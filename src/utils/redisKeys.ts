@@ -41,6 +41,8 @@ export const RedisKeys = {
     forumDmQueueProcess: () => 'forum_poll:process_dm_queue',
     /** 工單 7 天逾期自動關閉排程互斥鎖 */
     ticketAutoClose: () => 'ticket:auto_close',
+    /** 選舉專案狀態寫入與轉換全域互斥鎖 (涵蓋狀態轉換、投票、撤銷、登記、抽籤與歸檔) */
+    electionTransition: (projectId: string) => `election:transition:${projectId}`,
   },
 
   /**
@@ -73,6 +75,14 @@ export const RedisKeys = {
     ticketUserActive: (guildId: string, userId: string) => `ticket:active:${guildId}:${userId}`,
     /** 使用者工單關閉後冷卻 Key (3 天) */
     ticketUserCooldown: (guildId: string, userId: string) => `ticket:cooldown:${guildId}:${userId}`,
+    /** 單一選舉配置 Key */
+    electionConfig: (guildId: string, electionName: string) => `election:config:${guildId}:${electionName}`,
+    /** 選舉專案執行狀態 Key */
+    electionProject: (guildId: string, projectName: string) => `election:project:${guildId}:${projectName}`,
+    /** 選舉發起精靈暫存 Session Key */
+    electionWizard: (sessionId: string) => `election:wizard:${sessionId}`,
+    /** 選舉歸檔論壇頻道配置 Key */
+    electionFileConfig: (guildId: string) => `election:file_config:${guildId}`,
   },
 
   /**
@@ -95,5 +105,9 @@ export const RedisKeys = {
     welcomeGreetedUsers: (targetMemberId: string) => `welcome:greeted:${targetMemberId}`,
     /** 待逾時自動關閉的工單 Sorted Set Key (7 天未關閉自動結案) */
     ticketPendingAutoClose: () => 'ticket:pending_auto_close',
+    /** 伺服器已儲存的選舉名稱 Set Key */
+    electionNamesSet: (guildId: string) => `election:names:${guildId}`,
+    /** 全域進行中選舉專案索引 Set Key (value = guildId:projectName) */
+    electionActiveProjectsSet: () => 'election:active_projects',
   },
 };
