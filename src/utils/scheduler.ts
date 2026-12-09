@@ -9,6 +9,7 @@ import { vettingService } from '../services/vettingService';
 import { welcomeService } from '../services/welcomeService';
 import { forumPollService } from '../services/forumPollService';
 import { ticketService } from '../services/ticketService';
+import { electionService } from '../services/electionService';
 
 /**
  * 任務配置介面
@@ -74,6 +75,13 @@ const jobs: JobConfig[] = [
     cron: '*/10 * * * *',
     action: async () => {
       await ticketService.autoCloseExpiredTickets(client);
+    },
+  },
+  {
+    name: 'Election Lifecycle Scan (每分鐘巡檢選舉排程與狀態轉換)',
+    cron: '* * * * *',
+    action: async () => {
+      await electionService.checkScheduledTransitions(client);
     },
   },
 ];
