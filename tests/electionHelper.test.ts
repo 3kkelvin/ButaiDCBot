@@ -5,6 +5,7 @@ import {
   buildProgressBar,
   chunkLines,
   fisherYatesShuffle,
+  mergePagedBallot,
   parseUtc8Timestamp,
   resolveElectionWinners,
   tallyVotes,
@@ -187,4 +188,20 @@ test('chunkLines 與 buildEmbedSafeContent 超長字元安全分段', () => {
   for (const field of embedContent.extraFields) {
     assert.ok(field.value.length <= 1024);
   }
+});
+
+test('mergePagedBallot 支援超過 25 位候選人跨分頁合併與上限檢核', () => {
+  const page1Nums = Array.from({ length: 25 }, (_, i) => i + 1);
+  const page2Nums = [26, 27, 28];
+
+  // 先於第 1 頁選 2 號，再於第 2 頁選 27 號 (maxVoting = 2) -> 應合併為 [2, 27]
+  const afterPage2 = mergePagedBallot([2], page2Nums, [27], 2);
+  assert.deepEqual(afterPage2, [2, 27]);
+
+  // 於第 1 頁改選 5 號 -> 應保留第 2 頁的 27 號，成為 [27, 5]
+  const afterPage1Update = mergePagedBallot(afterPage2, page1Nums, [5], 2);
+  assert.deepEqual(afterPage1Update, [27, 5]);
+
+  // 跨頁累計超過上限 (maxVoting = 2) 應拋錯提示
+  assert.throws(() => mergePagedBallot([2], page2Nums, [26, 27], 2), /已超過本場選舉上限/);
 });

@@ -250,3 +250,32 @@ export function buildEmbedSafeContent(
     extraFields: extraFields.slice(0, 25),
   };
 }
+
+/**
+ * 合併跨分頁投票選擇 (當候選人超過 25 位時保留其他分頁已選候選人並驗證總票數上限)
+ *
+ * @param existingVotes 選民目前既有已投候選人編號清單
+ * @param currentPageCandidateNumbers 當前分頁包含的有效候選人編號清單
+ * @param pickedNumbers 本次於當前分頁新選擇的候選人編號清單
+ * @param maxVoting 每位選民最多可投人數
+ * @returns 合併並去重後的最新選票清單
+ */
+export function mergePagedBallot(
+  existingVotes: readonly number[],
+  currentPageCandidateNumbers: readonly number[],
+  pickedNumbers: readonly number[],
+  maxVoting: number
+): number[] {
+  const currentPageSet = new Set(currentPageCandidateNumbers);
+  const retainedFromOtherPages = existingVotes.filter((num) => !currentPageSet.has(num));
+  const merged = Array.from(new Set([...retainedFromOtherPages, ...pickedNumbers]));
+
+  if (merged.length > maxVoting) {
+    throw new AppError(
+      `您跨區累計選擇了 ${merged.length} 位候選人，已超過本場選舉上限（${maxVoting} 位）！請先點擊「无（撤销投票）」清空後重選，或減少勾選人數。`,
+      400
+    );
+  }
+
+  return merged;
+}

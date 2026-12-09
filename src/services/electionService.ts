@@ -34,6 +34,7 @@ import {
   buildProgressBar,
   chunkLines,
   fisherYatesShuffle,
+  mergePagedBallot,
   parseUtc8Timestamp,
   resolveElectionWinners,
   tallyVotes,
@@ -1412,10 +1413,10 @@ export class ElectionService {
             .setCustomId(`election_vote:${page}`)
             .setPlaceholder(
               activeCandidates.length > 25
-                ? `第 ${page + 1} 區候選人：最多選 ${maxSelectable} 位 (匿名投票)`
+                ? `第 ${page + 1} 區候選人：最多選 ${maxSelectable} 位 (支援跨區合併)`
                 : `請選擇最多 ${maxSelectable} 位候選人 (匿名投票)`
             )
-            .setMinValues(1)
+            .setMinValues(activeCandidates.length > 25 ? 0 : 1)
             .setMaxValues(maxSelectable)
             .addOptions(
               slice.map((c) => ({
@@ -1518,15 +1519,25 @@ export class ElectionService {
   public async handleVoteSelectMenu(interaction: StringSelectMenuInteraction): Promise<void> {
     await this.runWithVoteLock(interaction, async (project, state) => {
       const pickedNumbers = interaction.values.map((v) => Number(v)).filter((n) => !Number.isNaN(n));
-      if (pickedNumbers.length === 0 || pickedNumbers.length > state.config.voting) {
-        throw new AppError(`每位選民最多僅能投給 ${state.config.voting} 位候選人！`, 400);
+      const pageIndex = Number(interaction.customId.split(':')[1] || '0');
+      const activeCandidates = state.candidates.filter((c) => !c.withdrawn);
+      const currentPageNumbers = activeCandidates.slice(pageIndex * 25, (pageIndex + 1) * 25).map((c) => c.candidateNumber);
+
+      const existingVotes = state.votes[interaction.user.id] || [];
+      const mergedVotes = mergePagedBallot(existingVotes, currentPageNumbers, pickedNumbers, state.config.voting);
+
+      if (mergedVotes.length === 0) {
+        delete state.votes[interaction.user.id];
+        await electionRepository.saveProject(project);
+        await BaseResponse.send(interaction, '已清空您的投票選擇。', true);
+        return;
       }
 
-      state.votes[interaction.user.id] = pickedNumbers;
+      state.votes[interaction.user.id] = mergedVotes;
       await electionRepository.saveProject(project);
 
-      const chosenLabels = pickedNumbers.map((num) => `${toChineseNumber(num)}号参选人`).join('、');
-      await BaseResponse.send(interaction, `已完成匿名投票（可隨時改票）：您本次選擇了 **${chosenLabels}**。`, true);
+      const chosenLabels = mergedVotes.map((num) => `${toChineseNumber(num)}号参选人`).join('、');
+      await BaseResponse.send(interaction, `已完成匿名投票（可隨時改票）：您目前共選擇了 **${chosenLabels}**。`, true);
     });
   }
 
