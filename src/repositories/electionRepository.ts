@@ -1,6 +1,7 @@
 import redis from '../utils/redis';
 import { RedisKeys } from '../utils/redisKeys';
 import {
+  IElectionArchiveThreadMapping,
   IElectionConfig,
   IElectionFileConfig,
   IElectionProject,
@@ -256,6 +257,69 @@ export class ElectionRepository {
   public async deleteFileConfig(guildId: string): Promise<void> {
     const key = RedisKeys.Cache.electionFileConfig(guildId);
     await redis.del(key);
+  }
+
+  /**
+   * 儲存論壇頻道原始名稱（供選舉結束後還原）
+   *
+   * @param guildId 伺服器 ID
+   * @param channelId 論壇頻道 ID
+   * @param originName 原始頻道名稱
+   */
+  public async saveChannelOriginName(guildId: string, channelId: string, originName: string): Promise<void> {
+    const key = RedisKeys.Cache.electionChannelOriginName(guildId, channelId);
+    await redis.set(key, originName);
+  }
+
+  /**
+   * 取得論壇頻道原始名稱
+   *
+   * @param guildId 伺服器 ID
+   * @param channelId 論壇頻道 ID
+   */
+  public async getChannelOriginName(guildId: string, channelId: string): Promise<string | null> {
+    const key = RedisKeys.Cache.electionChannelOriginName(guildId, channelId);
+    return await redis.get(key);
+  }
+
+  /**
+   * 刪除論壇頻道原始名稱暫存
+   *
+   * @param guildId 伺服器 ID
+   * @param channelId 論壇頻道 ID
+   */
+  public async deleteChannelOriginName(guildId: string, channelId: string): Promise<void> {
+    const key = RedisKeys.Cache.electionChannelOriginName(guildId, channelId);
+    await redis.del(key);
+  }
+
+  /**
+   * 儲存歸檔貼文 Thread 與選舉專案的對應關係
+   *
+   * @param threadId 歸檔貼文 Thread ID
+   * @param mapping 對應關係實體
+   */
+  public async saveArchiveThreadMapping(threadId: string, mapping: IElectionArchiveThreadMapping): Promise<void> {
+    const key = RedisKeys.Cache.electionArchiveThread(threadId);
+    await redis.set(key, JSON.stringify(mapping));
+  }
+
+  /**
+   * 取得歸檔貼文 Thread 對應的選舉專案資訊
+   *
+   * @param threadId 歸檔貼文 Thread ID
+   */
+  public async getArchiveThreadMapping(threadId: string): Promise<IElectionArchiveThreadMapping | null> {
+    const key = RedisKeys.Cache.electionArchiveThread(threadId);
+    const raw = await redis.get(key);
+    if (!raw) return null;
+
+    try {
+      return JSON.parse(raw) as IElectionArchiveThreadMapping;
+    } catch (err) {
+      console.error(`[ElectionRepository] Failed to parse archive thread mapping ${threadId}:`, err);
+      return null;
+    }
   }
 }
 

@@ -95,6 +95,20 @@ export const electionCommand: ICommand = {
         .setName('election_tag')
         .setDescription('指定參選貼文的論壇標籤名稱 (可區分同頻道多個選舉)')
         .setRequired(false)
+    )
+    .addStringOption((option) =>
+      option
+        .setName('election_channel_name')
+        .setDescription('登記階段暫時變更的論壇頻道名稱 (可選，結束後恢復原名)')
+        .setMaxLength(100)
+        .setRequired(false)
+    )
+    .addStringOption((option) =>
+      option
+        .setName('poll_channel_name')
+        .setDescription('投票階段暫時變更的論壇頻道名稱 (可選，結束後恢復原名)')
+        .setMaxLength(100)
+        .setRequired(false)
     ),
 
   annotations: ['選舉系統', '配置管理'],
@@ -116,6 +130,8 @@ export const electionCommand: ICommand = {
     const pollTime = interaction.options.getString('poll_time');
     const pollDuration = interaction.options.getInteger('poll_duration');
     const electionTag = interaction.options.getString('election_tag');
+    const electionChannelName = interaction.options.getString('election_channel_name');
+    const pollChannelName = interaction.options.getString('poll_channel_name');
 
     const manageRoleIds: string[] = [];
     for (const optName of ['manage_role', 'manage_role_2', 'manage_role_3']) {
@@ -142,6 +158,8 @@ export const electionCommand: ICommand = {
         pollDurationHours: pollDuration ?? undefined,
         manageRoleIds,
         electionTag: electionTag ?? undefined,
+        electionChannelName: electionChannelName ?? undefined,
+        pollChannelName: pollChannelName ?? undefined,
       },
       electionChannel
     );
