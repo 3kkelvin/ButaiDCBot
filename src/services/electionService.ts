@@ -125,14 +125,15 @@ export class ElectionService {
       }
     }
 
-    const votingState = forumStates.find((s) => s.phase === 'voting');
-    const registeringState = forumStates.find((s) => s.phase === 'registering');
+    const hasVoting = forumStates.some((s) => s.phase === 'voting');
+    const hasRegistering = forumStates.some((s) => s.phase === 'registering');
 
     let targetCustomName: string | undefined;
-    if (votingState) {
-      targetCustomName = votingState.config.pollChannelName;
-    } else if (registeringState) {
-      targetCustomName = registeringState.config.electionChannelName;
+    if (hasVoting) {
+      targetCustomName = forumStates.find((s) => s.phase === 'voting' && s.config.pollChannelName)?.config.pollChannelName;
+    } else if (hasRegistering) {
+      targetCustomName = forumStates.find((s) => s.phase === 'registering' && s.config.electionChannelName)?.config
+        .electionChannelName;
     }
 
     if (targetCustomName) {
@@ -149,31 +150,37 @@ export class ElectionService {
       return;
     }
 
+    let currentChannelName = forumChannel.name;
     const savedOriginName = await electionRepository.getChannelOriginName(guild.id, forumId);
     if (savedOriginName) {
-      if (forumChannel.name !== savedOriginName) {
-        await forumChannel.setName(savedOriginName).catch((err) => {
+      if (currentChannelName !== savedOriginName) {
+        try {
+          await forumChannel.setName(savedOriginName);
+          currentChannelName = savedOriginName;
+          await electionRepository.deleteChannelOriginName(guild.id, forumId);
+        } catch (err: any) {
           console.warn(`[ElectionService] 還原頻道原始名稱失敗 (${forumChannel.id}):`, err.message);
-        });
+          return;
+        }
+      } else {
+        await electionRepository.deleteChannelOriginName(guild.id, forumId);
       }
-      await electionRepository.deleteChannelOriginName(guild.id, forumId);
-      return;
     }
 
     const statusRegex = /【(已结束|已結束|登记中|登記中|投票中)】/g;
-    if (!statusRegex.test(forumChannel.name)) {
+    if (!statusRegex.test(currentChannelName)) {
       return;
     }
 
     let targetStatus: '【登记中】' | '【投票中】' | '【已结束】' = '【已结束】';
-    if (votingState) {
+    if (hasVoting) {
       targetStatus = '【投票中】';
-    } else if (registeringState) {
+    } else if (hasRegistering) {
       targetStatus = '【登记中】';
     }
 
-    const nextName = forumChannel.name.replace(statusRegex, targetStatus);
-    if (nextName !== forumChannel.name) {
+    const nextName = currentChannelName.replace(statusRegex, targetStatus);
+    if (nextName !== currentChannelName) {
       await forumChannel.setName(nextName).catch((err) => {
         console.warn(`[ElectionService] 更新頻道名稱狀態失敗 (${forumChannel.id}):`, err.message);
       });
@@ -2006,22 +2013,18 @@ export class ElectionService {
         ? withdrawnCandidates.map((c) => `[${toChineseNumber(c.candidateNumber)}号退选人](${c.threadUrl})`)
         : ['无'];
 
-    const infoEmbed = new EmbedBuilder()
-      .setTitle(`${project.projectName} - ${electionName} 选举记录`)
-      .setColor(0x00ffcc)
-      .addFields(
-        { name: '登记日期开始', value: `<t:${regStartUnix}:F>`, inline: true },
-        { name: '登记日期结束', value: `<t:${regEndUnix}:F>`, inline: true },
-        { name: '投票日期开始', value: `<t:${pollStartUnix}:F>`, inline: true },
-        { name: '投票日期结束', value: `<t:${pollEndUnix}:F>`, inline: true },
-        { name: '选举身份组', value: `<@&${state.config.electionRoleId}>`, inline: true },
-        { name: '投票身份组', value: `<@&${state.config.pollRoleId}>`, inline: true }
-      )
-      .setTimestamp();
+    const allInfoFields: Array<{ name: string; value: string; inline: boolean }> = [
+      { name: '登记日期开始', value: `<t:${regStartUnix}:F>`, inline: true },
+      { name: '登记日期结束', value: `<t:${regEndUnix}:F>`, inline: true },
+      { name: '投票日期开始', value: `<t:${pollStartUnix}:F>`, inline: true },
+      { name: '投票日期结束', value: `<t:${pollEndUnix}:F>`, inline: true },
+      { name: '选举身份组', value: `<@&${state.config.electionRoleId}>`, inline: true },
+      { name: '投票身份组', value: `<@&${state.config.pollRoleId}>`, inline: true },
+    ];
 
     const activeChunks = chunkLines(activeLines, 1000);
     activeChunks.forEach((chunk, idx) => {
-      infoEmbed.addFields({
+      allInfoFields.push({
         name: idx === 0 ? '参选人' : `参选人 (续 ${idx + 1})`,
         value: chunk,
         inline: false,
@@ -2030,18 +2033,48 @@ export class ElectionService {
 
     const withdrawnChunks = chunkLines(withdrawnLines, 1000);
     withdrawnChunks.forEach((chunk, idx) => {
-      infoEmbed.addFields({
+      allInfoFields.push({
         name: idx === 0 ? '退出选举的参选人' : `退出选举的参选人 (续 ${idx + 1})`,
         value: chunk,
         inline: false,
       });
     });
 
+    const baseTitle = `${project.projectName} - ${electionName} 选举记录`;
+    const infoEmbeds: EmbedBuilder[] = [];
+    let currentFields: Array<{ name: string; value: string; inline: boolean }> = [];
+    let currentChars = baseTitle.length;
+
+    for (const field of allInfoFields) {
+      const fieldChars = field.name.length + field.value.length;
+      if (currentFields.length >= 25 || (currentFields.length > 0 && currentChars + fieldChars > 5500)) {
+        const nextTitle = infoEmbeds.length === 0 ? baseTitle : `${baseTitle} (续 ${infoEmbeds.length + 1})`;
+        infoEmbeds.push(
+          new EmbedBuilder().setTitle(nextTitle.slice(0, 256)).setColor(0x00ffcc).addFields(currentFields).setTimestamp()
+        );
+        currentFields = [];
+        currentChars = baseTitle.length + 10;
+      }
+      currentFields.push(field);
+      currentChars += fieldChars;
+    }
+
+    if (currentFields.length > 0) {
+      const nextTitle = infoEmbeds.length === 0 ? baseTitle : `${baseTitle} (续 ${infoEmbeds.length + 1})`;
+      infoEmbeds.push(
+        new EmbedBuilder().setTitle(nextTitle.slice(0, 256)).setColor(0x00ffcc).addFields(currentFields).setTimestamp()
+      );
+    }
+
     try {
       const archiveThread = await archiveForum.threads.create({
         name: `${project.projectName} ${electionName} 记录`.slice(0, 100),
-        message: { embeds: [infoEmbed] },
+        message: { embeds: [infoEmbeds[0]] },
       });
+
+      for (const extraInfoEmbed of infoEmbeds.slice(1)) {
+        await archiveThread.send({ embeds: [extraInfoEmbed] }).catch(() => {});
+      }
 
       const { counts, totalVotes } = tallyVotes(state);
       const statLines = activeCandidates.map((c) => {
@@ -2155,7 +2188,7 @@ export class ElectionService {
       return;
     }
 
-    await BaseResponse.send(interaction, { embeds: [embed], components }, true);
+    await BaseResponse.send(interaction, { embeds: [embed], components, ephemeral: true });
   }
 }
 
