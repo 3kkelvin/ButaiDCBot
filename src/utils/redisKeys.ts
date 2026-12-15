@@ -83,6 +83,10 @@ export const RedisKeys = {
     electionWizard: (sessionId: string) => `election:wizard:${sessionId}`,
     /** 選舉歸檔論壇頻道配置 Key */
     electionFileConfig: (guildId: string) => `election:file_config:${guildId}`,
+    /** 選舉論壇頻道原始名稱暫存 Key */
+    electionChannelOriginName: (guildId: string, channelId: string) => `election:channel_origin_name:${guildId}:${channelId}`,
+    /** 選舉歸檔貼文 Thread 對應選舉專案索引 Key */
+    electionArchiveThread: (threadId: string) => `election:archive_thread:${threadId}`,
   },
 
   /**

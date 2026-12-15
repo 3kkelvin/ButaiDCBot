@@ -279,3 +279,63 @@ export function mergePagedBallot(
 
   return merged;
 }
+
+/**
+ * 組裝每位候選人的投票人清單分頁內容 (供歸檔貼文「查看投票列表」按鈕翻頁顯示)
+ *
+ * @param activeCandidates 有效未退選候選人清單
+ * @param votes 選票紀錄 (key: voterUserId, value: candidateNumbers[])
+ * @param maxPageChars 單頁最大字元數 (預設 1500，安全低於 Embed 4096 字元上限)
+ * @returns 分頁文字陣列
+ */
+export function buildVoterListPages(
+  activeCandidates: readonly IElectionCandidate[],
+  votes: Record<string, number[]>,
+  maxPageChars: number = 1500
+): string[] {
+  if (activeCandidates.length === 0) {
+    return ['（暂无有效参选人）'];
+  }
+
+  const sortedCandidates = [...activeCandidates].sort((a, b) => a.candidateNumber - b.candidateNumber);
+  const votersByCandidate = new Map<number, string[]>();
+  for (const c of sortedCandidates) {
+    votersByCandidate.set(c.candidateNumber, []);
+  }
+
+  for (const [voterId, selectedNums] of Object.entries(votes)) {
+    for (const num of selectedNums) {
+      const list = votersByCandidate.get(num);
+      if (list) {
+        list.push(voterId);
+      }
+    }
+  }
+
+  const lines: string[] = [];
+  for (const c of sortedCandidates) {
+    const label = `${toChineseNumber(c.candidateNumber)}号参选人`;
+    const voters = votersByCandidate.get(c.candidateNumber) || [];
+    if (voters.length === 0) {
+      lines.push(`${label}：无`);
+      continue;
+    }
+
+    let currentLine = `${label}：`;
+    for (const voterId of voters) {
+      const mention = `<@${voterId}>`;
+      const sep = currentLine.endsWith('：') ? '' : '，';
+      if (currentLine.length + sep.length + mention.length > maxPageChars) {
+        lines.push(currentLine);
+        currentLine = `${label}（续）：${mention}`;
+      } else {
+        currentLine += sep + mention;
+      }
+    }
+    if (currentLine) {
+      lines.push(currentLine);
+    }
+  }
+
+  return chunkLines(lines, maxPageChars);
+}

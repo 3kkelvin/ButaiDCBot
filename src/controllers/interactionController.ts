@@ -54,6 +54,12 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
     return;
   }
 
+  // 8. 選舉歸檔投票列表查看與翻頁按鈕
+  if (customId === 'election_voters_view' || customId.startsWith('election_voters_page:')) {
+    await electionService.handleArchiveVotersButton(interaction);
+    return;
+  }
+
   console.warn(`[InteractionController] 未知的按鈕交互 ID: ${customId}`);
 }
 

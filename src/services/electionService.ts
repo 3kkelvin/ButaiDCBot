@@ -32,6 +32,7 @@ import { DynamicTimerManager } from '../utils/dynamicTimerManager';
 import {
   buildEmbedSafeContent,
   buildProgressBar,
+  buildVoterListPages,
   chunkLines,
   fisherYatesShuffle,
   mergePagedBallot,
@@ -113,31 +114,73 @@ export class ElectionService {
     const forumChannel = await this.fetchForumChannel(guild, forumId);
     if (!forumChannel) return;
 
-    const statusRegex = /【(已结束|已結束|登记中|登記中|投票中)】/g;
-    if (!statusRegex.test(forumChannel.name)) {
-      return;
-    }
-
     const projects = guildProjects || (await electionRepository.getAllActiveProjects()).filter((p) => p.guildId === guild.id);
 
-    const phases: string[] = [];
+    const forumStates: IElectionInstanceState[] = [];
     for (const p of projects) {
       for (const s of Object.values(p.elections)) {
         if (s.config.electionChannelId === forumId) {
-          phases.push(s.phase);
+          forumStates.push(s);
         }
       }
     }
 
+    const hasVoting = forumStates.some((s) => s.phase === 'voting');
+    const hasRegistering = forumStates.some((s) => s.phase === 'registering');
+
+    let targetCustomName: string | undefined;
+    if (hasVoting) {
+      targetCustomName = forumStates.find((s) => s.phase === 'voting' && s.config.pollChannelName)?.config.pollChannelName;
+    } else if (hasRegistering) {
+      targetCustomName = forumStates.find((s) => s.phase === 'registering' && s.config.electionChannelName)?.config
+        .electionChannelName;
+    }
+
+    if (targetCustomName) {
+      const originName = await electionRepository.getChannelOriginName(guild.id, forumId);
+      if (!originName) {
+        await electionRepository.saveChannelOriginName(guild.id, forumId, forumChannel.name);
+      }
+
+      if (forumChannel.name !== targetCustomName) {
+        await forumChannel.setName(targetCustomName).catch((err) => {
+          console.warn(`[ElectionService] 更新頻道名稱失敗 (${forumChannel.id}):`, err.message);
+        });
+      }
+      return;
+    }
+
+    let currentChannelName = forumChannel.name;
+    const savedOriginName = await electionRepository.getChannelOriginName(guild.id, forumId);
+    if (savedOriginName) {
+      if (currentChannelName !== savedOriginName) {
+        try {
+          await forumChannel.setName(savedOriginName);
+          currentChannelName = savedOriginName;
+          await electionRepository.deleteChannelOriginName(guild.id, forumId);
+        } catch (err: any) {
+          console.warn(`[ElectionService] 還原頻道原始名稱失敗 (${forumChannel.id}):`, err.message);
+          return;
+        }
+      } else {
+        await electionRepository.deleteChannelOriginName(guild.id, forumId);
+      }
+    }
+
+    const statusRegex = /【(已结束|已結束|登记中|登記中|投票中)】/g;
+    if (!statusRegex.test(currentChannelName)) {
+      return;
+    }
+
     let targetStatus: '【登记中】' | '【投票中】' | '【已结束】' = '【已结束】';
-    if (phases.includes('voting')) {
+    if (hasVoting) {
       targetStatus = '【投票中】';
-    } else if (phases.includes('registering')) {
+    } else if (hasRegistering) {
       targetStatus = '【登记中】';
     }
 
-    const nextName = forumChannel.name.replace(statusRegex, targetStatus);
-    if (nextName !== forumChannel.name) {
+    const nextName = currentChannelName.replace(statusRegex, targetStatus);
+    if (nextName !== currentChannelName) {
       await forumChannel.setName(nextName).catch((err) => {
         console.warn(`[ElectionService] 更新頻道名稱狀態失敗 (${forumChannel.id}):`, err.message);
       });
@@ -268,6 +311,15 @@ export class ElectionService {
       await this.ensureForumTag(forumChannel, [cleanTag], cleanTag);
     }
 
+    const cleanElectionChannelName = dto.electionChannelName?.trim();
+    const cleanPollChannelName = dto.pollChannelName?.trim();
+    if (cleanElectionChannelName && cleanElectionChannelName.length > 100) {
+      throw new AppError('election_channel_name 長度不可超過 100 字元！', 400);
+    }
+    if (cleanPollChannelName && cleanPollChannelName.length > 100) {
+      throw new AppError('poll_channel_name 長度不可超過 100 字元！', 400);
+    }
+
     const configEntity: IElectionConfig = {
       guildId: dto.guildId,
       electionName: trimmedName,
@@ -281,6 +333,8 @@ export class ElectionService {
       pollDurationHours: dto.pollDurationHours,
       manageRoleIds,
       electionTag: cleanTag || undefined,
+      electionChannelName: cleanElectionChannelName || undefined,
+      pollChannelName: cleanPollChannelName || undefined,
       updatedAt: new Date().toISOString(),
     };
 
@@ -308,6 +362,12 @@ export class ElectionService {
 
     if (configEntity.electionTag) {
       embed.addFields({ name: '參選辨識標籤 (election_tag)', value: configEntity.electionTag, inline: true });
+    }
+    if (configEntity.electionChannelName) {
+      embed.addFields({ name: '登記階段頻道名稱', value: configEntity.electionChannelName, inline: true });
+    }
+    if (configEntity.pollChannelName) {
+      embed.addFields({ name: '投票階段頻道名稱', value: configEntity.pollChannelName, inline: true });
     }
 
     return embed.setTimestamp();
@@ -1953,32 +2013,67 @@ export class ElectionService {
         ? withdrawnCandidates.map((c) => `[${toChineseNumber(c.candidateNumber)}号退选人](${c.threadUrl})`)
         : ['无'];
 
-    const postLines = [
-      `登记日期开始：<t:${regStartUnix}:F>`,
-      `登记日期结束：<t:${regEndUnix}:F>`,
-      `投票日期开始：<t:${pollStartUnix}:F>`,
-      `投票日期结束：<t:${pollEndUnix}:F>`,
-      '',
-      `选举身份组：<@&${state.config.electionRoleId}>`,
-      `投票身份组：<@&${state.config.pollRoleId}>`,
-      '',
-      '参选人：',
-      ...activeLines,
-      '',
-      '退出选举的参选人：',
-      ...withdrawnLines,
+    const allInfoFields: Array<{ name: string; value: string; inline: boolean }> = [
+      { name: '登记日期开始', value: `<t:${regStartUnix}:F>`, inline: true },
+      { name: '登记日期结束', value: `<t:${regEndUnix}:F>`, inline: true },
+      { name: '投票日期开始', value: `<t:${pollStartUnix}:F>`, inline: true },
+      { name: '投票日期结束', value: `<t:${pollEndUnix}:F>`, inline: true },
+      { name: '选举身份组', value: `<@&${state.config.electionRoleId}>`, inline: true },
+      { name: '投票身份组', value: `<@&${state.config.pollRoleId}>`, inline: true },
     ];
 
-    const bodyChunks = chunkLines(postLines, 1900);
+    const activeChunks = chunkLines(activeLines, 1000);
+    activeChunks.forEach((chunk, idx) => {
+      allInfoFields.push({
+        name: idx === 0 ? '参选人' : `参选人 (续 ${idx + 1})`,
+        value: chunk,
+        inline: false,
+      });
+    });
+
+    const withdrawnChunks = chunkLines(withdrawnLines, 1000);
+    withdrawnChunks.forEach((chunk, idx) => {
+      allInfoFields.push({
+        name: idx === 0 ? '退出选举的参选人' : `退出选举的参选人 (续 ${idx + 1})`,
+        value: chunk,
+        inline: false,
+      });
+    });
+
+    const baseTitle = `${project.projectName} - ${electionName} 选举记录`;
+    const infoEmbeds: EmbedBuilder[] = [];
+    let currentFields: Array<{ name: string; value: string; inline: boolean }> = [];
+    let currentChars = baseTitle.length;
+
+    for (const field of allInfoFields) {
+      const fieldChars = field.name.length + field.value.length;
+      if (currentFields.length >= 25 || (currentFields.length > 0 && currentChars + fieldChars > 5500)) {
+        const nextTitle = infoEmbeds.length === 0 ? baseTitle : `${baseTitle} (续 ${infoEmbeds.length + 1})`;
+        infoEmbeds.push(
+          new EmbedBuilder().setTitle(nextTitle.slice(0, 256)).setColor(0x00ffcc).addFields(currentFields).setTimestamp()
+        );
+        currentFields = [];
+        currentChars = baseTitle.length + 10;
+      }
+      currentFields.push(field);
+      currentChars += fieldChars;
+    }
+
+    if (currentFields.length > 0) {
+      const nextTitle = infoEmbeds.length === 0 ? baseTitle : `${baseTitle} (续 ${infoEmbeds.length + 1})`;
+      infoEmbeds.push(
+        new EmbedBuilder().setTitle(nextTitle.slice(0, 256)).setColor(0x00ffcc).addFields(currentFields).setTimestamp()
+      );
+    }
 
     try {
       const archiveThread = await archiveForum.threads.create({
         name: `${project.projectName} ${electionName} 记录`.slice(0, 100),
-        message: { content: bodyChunks[0] || '選舉記錄' },
+        message: { embeds: [infoEmbeds[0]] },
       });
 
-      for (const extraChunk of bodyChunks.slice(1)) {
-        await archiveThread.send(extraChunk).catch(() => {});
+      for (const extraInfoEmbed of infoEmbeds.slice(1)) {
+        await archiveThread.send({ embeds: [extraInfoEmbed] }).catch(() => {});
       }
 
       const { counts, totalVotes } = tallyVotes(state);
@@ -2005,11 +2100,95 @@ export class ElectionService {
         archiveEmbed.addFields(extraFields);
       }
 
-      await archiveThread.send({ embeds: [archiveEmbed] });
+      const voterListRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId('election_voters_view').setLabel('查看投票列表').setStyle(ButtonStyle.Secondary)
+      );
+
+      await archiveThread.send({ embeds: [archiveEmbed], components: [voterListRow] });
+      await electionRepository.saveArchiveThreadMapping(archiveThread.id, {
+        guildId: project.guildId,
+        projectName: project.projectName,
+        electionName,
+      });
       state.archived = true;
     } catch (err: any) {
       console.error(`[ElectionService] 建立選舉歸檔貼文失敗 (${electionName}):`, err.message);
     }
+  }
+
+  /**
+   * 組裝投票列表嵌入內容與翻頁按鈕列
+   *
+   * @param state 單一選舉執行狀態
+   * @param requestedPage 目標頁碼 (0-based)
+   * @returns Embed 與按鈕元件列
+   */
+  private buildVoterListPayload(
+    state: IElectionInstanceState,
+    requestedPage: number
+  ): { embed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] } {
+    const activeCandidates = state.candidates.filter((c) => !c.withdrawn);
+    const pages = buildVoterListPages(activeCandidates, state.votes);
+    const totalPages = pages.length;
+    const safePage = Math.max(0, Math.min(requestedPage, totalPages - 1));
+
+    const embed = new EmbedBuilder().setTitle('投票列表').setColor(0x00ffcc).setDescription(pages[safePage]).setTimestamp();
+
+    if (totalPages <= 1) {
+      return { embed, components: [] };
+    }
+
+    embed.setFooter({ text: `第 ${safePage + 1} / ${totalPages} 页` });
+
+    const navRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`election_voters_page:${safePage - 1}`)
+        .setLabel('上一页')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(safePage === 0),
+      new ButtonBuilder()
+        .setCustomId(`election_voters_page:${safePage + 1}`)
+        .setLabel('下一页')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(safePage >= totalPages - 1)
+    );
+
+    return { embed, components: [navRow] };
+  }
+
+  /**
+   * 處理 /election_file 歸檔貼文的「查看投票列表」與翻頁按鈕交互 (僅限管理身分組，僅自己可見)
+   *
+   * @param interaction Discord 按鈕交互事件
+   */
+  public async handleArchiveVotersButton(interaction: ButtonInteraction): Promise<void> {
+    if (!interaction.guildId || !interaction.channelId) {
+      throw new AppError('無法識別伺服器或貼文頻道資訊！', 400);
+    }
+
+    const mapping = await electionRepository.getArchiveThreadMapping(interaction.channelId);
+    if (!mapping) {
+      throw new AppError('找不到此歸檔貼文對應的選舉資料，可能尚未完成索引或非有效歸檔貼文。', 404);
+    }
+
+    const project = await electionRepository.getProject(mapping.guildId, mapping.projectName);
+    const state = project?.elections[mapping.electionName];
+    if (!project || !state) {
+      throw new AppError('找不到對應的選舉專案資料！', 404);
+    }
+
+    this.assertCanManageElection(interaction, state.config.manageRoleIds);
+
+    const isPagination = interaction.customId.startsWith('election_voters_page:');
+    const pageIndex = isPagination ? Number(interaction.customId.split(':')[1] || '0') : 0;
+    const { embed, components } = this.buildVoterListPayload(state, Number.isNaN(pageIndex) ? 0 : pageIndex);
+
+    if (isPagination) {
+      await interaction.update({ embeds: [embed], components });
+      return;
+    }
+
+    await BaseResponse.send(interaction, { embeds: [embed], components, ephemeral: true });
   }
 }
 

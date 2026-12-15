@@ -36,6 +36,10 @@ export interface IElectionConfig {
   manageRoleIds: string[];
   /** 用於自動登記識別的論壇標籤名稱 (可選) */
   electionTag?: string;
+  /** 登記階段暫時變更的論壇頻道名稱 (可選) */
+  electionChannelName?: string;
+  /** 投票階段暫時變更的論壇頻道名稱 (可選) */
+  pollChannelName?: string;
   /** 更新時間 (ISO8601) */
   updatedAt: string;
 }
@@ -70,6 +74,10 @@ export interface IElectionSetupDTO {
   manageRoleIds?: string[];
   /** 特定標籤名稱 */
   electionTag?: string;
+  /** 登記階段暫時變更的論壇頻道名稱 */
+  electionChannelName?: string;
+  /** 投票階段暫時變更的論壇頻道名稱 */
+  pollChannelName?: string;
 }
 
 /**
@@ -244,4 +252,16 @@ export interface IElectionWinnerResolution {
   remainingSeats: number;
   /** 最後一席門檻票數 */
   cutoffVotes: number;
+}
+
+/**
+ * 選舉歸檔貼文 Thread 與選舉專案對應關係 (DAO)
+ */
+export interface IElectionArchiveThreadMapping {
+  /** 伺服器 Guild ID */
+  guildId: string;
+  /** 選舉項目名稱 */
+  projectName: string;
+  /** 選舉名稱 */
+  electionName: string;
 }
