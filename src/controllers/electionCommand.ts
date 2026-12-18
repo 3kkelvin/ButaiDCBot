@@ -48,6 +48,14 @@ export const electionCommand: ICommand = {
         .setMaxValue(12)
         .setRequired(false)
     )
+    .addIntegerOption((option) =>
+      option
+        .setName('elector_number')
+        .setDescription('勝選人數（獲得 election_role 的人數，1~12，預設同 voting）')
+        .setMinValue(1)
+        .setMaxValue(12)
+        .setRequired(false)
+    )
     .addChannelOption((option) =>
       option
         .setName('election_channel')
@@ -124,6 +132,7 @@ export const electionCommand: ICommand = {
     const electionRole = interaction.options.getRole('election_role');
     const pollRole = interaction.options.getRole('poll_role');
     const voting = interaction.options.getInteger('voting');
+    const electorNumber = interaction.options.getInteger('elector_number');
     const electionChannel = interaction.options.getChannel('election_channel') as ForumChannel | null;
     const startTime = interaction.options.getString('start_time');
     const electionDuration = interaction.options.getInteger('election_duration');
@@ -151,6 +160,7 @@ export const electionCommand: ICommand = {
         electionRoleId: electionRole?.id,
         pollRoleId: pollRole?.id,
         voting: voting ?? undefined,
+        electorNumber: electorNumber ?? undefined,
         electionChannelId: electionChannel?.id,
         startTime: startTime ?? undefined,
         electionDurationDays: electionDuration ?? undefined,
