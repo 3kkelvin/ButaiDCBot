@@ -9,6 +9,8 @@ import {
   EmbedBuilder,
   ForumChannel,
   Guild,
+  GuildScheduledEventEntityType,
+  GuildScheduledEventPrivacyLevel,
   Interaction,
   ModalBuilder,
   ModalSubmitInteraction,
@@ -320,12 +322,18 @@ export class ElectionService {
       throw new AppError('poll_channel_name 長度不可超過 100 字元！', 400);
     }
 
+    const electorNumber = dto.electorNumber ?? dto.voting;
+    if (electorNumber < 1 || electorNumber > 12) {
+      throw new AppError('elector_number 必須介於 1 到 12 之間！', 400);
+    }
+
     const configEntity: IElectionConfig = {
       guildId: dto.guildId,
       electionName: trimmedName,
       electionRoleId: dto.electionRoleId,
       pollRoleId: dto.pollRoleId,
       voting: dto.voting,
+      electorNumber,
       electionChannelId: dto.electionChannelId,
       startTime: dto.startTime.trim(),
       electionDurationDays: dto.electionDurationDays,
@@ -349,6 +357,7 @@ export class ElectionService {
         { name: '勝選身分組', value: `<@&${configEntity.electionRoleId}>`, inline: true },
         { name: '投票/參選身分組', value: `<@&${configEntity.pollRoleId}>`, inline: true },
         { name: '可投人數 (voting)', value: `${configEntity.voting} 位`, inline: true },
+        { name: '勝選人數 (elector_number)', value: `${configEntity.electorNumber ?? configEntity.voting} 位`, inline: true },
         { name: '登記開始 (UTC+8)', value: configEntity.startTime, inline: true },
         { name: '登記時長', value: `${configEntity.electionDurationDays} 天`, inline: true },
         { name: '投票開始 (UTC+8)', value: configEntity.pollTime, inline: true },
@@ -464,6 +473,8 @@ export class ElectionService {
       electionChooseRaw: string;
       startDay?: string | null;
       announcementChannelId?: string | null;
+      eventImageUrl?: string | null;
+      eventImageContentType?: string | null;
     }
   ): Promise<{ embed: EmbedBuilder; components: ActionRowBuilder<ButtonBuilder>[] }> {
     const projectName = params.projectName.trim();
@@ -493,6 +504,9 @@ export class ElectionService {
       await electionRepository.deleteProject(params.guildId, projectName);
 
       if (interaction.guild) {
+        if (project.scheduledEventId) {
+          await interaction.guild.scheduledEvents.delete(project.scheduledEventId).catch(() => {});
+        }
         for (const forumId of affectedForumIds) {
           await this.syncForumChannelAggregateStatus(interaction.guild, forumId);
         }
@@ -548,6 +562,10 @@ export class ElectionService {
     const manageRoles = Array.from(new Set(configs.flatMap((c) => c.manageRoleIds)));
     this.assertCanManageElection(interaction, manageRoles);
 
+    if (params.eventImageUrl && params.eventImageContentType && !params.eventImageContentType.startsWith('image/')) {
+      throw new AppError('event_image 必須為圖片檔案（例如 PNG、JPG、WEBP）！', 400);
+    }
+
     const sessionId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const session: IElectionWizardSession = {
       sessionId,
@@ -557,6 +575,7 @@ export class ElectionService {
       electionNames: chosenNames,
       startDay: params.startDay.trim(),
       announcementChannelId: params.announcementChannelId,
+      eventImageUrl: params.eventImageUrl || undefined,
     };
 
     await electionRepository.saveWizardSession(session);
@@ -851,9 +870,35 @@ export class ElectionService {
       postContent: session.postContent || '',
       pingRoleIds: session.pingRoleIds || [],
       creatorId: session.userId,
+      eventImageUrl: session.eventImageUrl,
       elections: electionsMap,
       createdAt: new Date().toISOString(),
     };
+
+    if (interaction.guild) {
+      const electionStates = Object.values(electionsMap);
+      const earliestRegStart = Math.min(...electionStates.map((s) => s.registrationStartAtMs));
+      const latestPollEnd = Math.max(...electionStates.map((s) => s.pollEndAtMs));
+      const scheduledStartTime = Math.max(earliestRegStart, Date.now() + 60 * 1000);
+      const scheduledEndTime = Math.max(latestPollEnd, scheduledStartTime + 60 * 1000);
+      const channelLinks = Array.from(new Set(electionStates.map((s) => `<#${s.config.electionChannelId}>`))).join('\n');
+
+      try {
+        const createdEvent = await interaction.guild.scheduledEvents.create({
+          name: project.projectName.slice(0, 100),
+          privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
+          entityType: GuildScheduledEventEntityType.External,
+          entityMetadata: { location: '请进入选举类别' },
+          scheduledStartTime,
+          scheduledEndTime,
+          description: channelLinks.slice(0, 1000),
+          image: project.eventImageUrl || undefined,
+        });
+        project.scheduledEventId = createdEvent.id;
+      } catch (err: any) {
+        console.warn(`[ElectionService] 自動建立伺服器活動失敗 (${project.projectName}):`, err.message);
+      }
+    }
 
     await electionRepository.saveProject(project);
     await electionRepository.deleteWizardSession(session.sessionId);
@@ -1264,7 +1309,63 @@ export class ElectionService {
   }
 
   /**
-   * 處理論壇新貼文建立事件 (參選帖自動登記或標籤提醒)
+   * 取得討論串發文者 User ID
+   *
+   * @param thread 目標討論串
+   */
+  private async resolveThreadOwnerId(thread: AnyThreadChannel): Promise<string | null> {
+    if (thread.ownerId) return thread.ownerId;
+    const starter = await thread.fetchStarterMessage().catch(() => null);
+    return starter?.author?.id || null;
+  }
+
+  /**
+   * 發送標籤提醒訊息並記錄待清理的訊息 ID（確保同類型提醒僅發送一次）
+   *
+   * @param thread 目標討論串
+   * @param projectName 選舉項目名稱
+   * @param electionName 選舉名稱
+   * @param reminderType 提醒類型 (initial: 初次無標籤/多標籤 ; removed: 中途摘除標籤)
+   * @param content 提醒內容
+   */
+  private async sendThreadTagReminder(
+    thread: AnyThreadChannel,
+    projectName: string,
+    electionName: string,
+    reminderType: 'initial' | 'removed',
+    content: string
+  ): Promise<void> {
+    if (!thread.guildId) return;
+    const lockKey = RedisKeys.Lock.electionTransition(`${thread.guildId}:${projectName}`);
+    await lockService
+      .runWithLock({ lockKey, ttlMs: 5000, releaseOnSuccess: true }, async () => {
+        const project = await electionRepository.getProject(thread.guildId, projectName);
+        if (!project) return;
+        const state = project.elections[electionName];
+        if (!state || state.phase !== 'registering') return;
+
+        if (reminderType === 'initial') {
+          if (state.remindedThreadIds.includes(thread.id)) return;
+          state.remindedThreadIds.push(thread.id);
+        } else {
+          state.removedTagRemindedThreadIds = state.removedTagRemindedThreadIds || [];
+          if (state.removedTagRemindedThreadIds.includes(thread.id)) return;
+          state.removedTagRemindedThreadIds.push(thread.id);
+        }
+
+        const sentMsg = await thread.send({ content }).catch(() => null);
+        if (sentMsg) {
+          state.pendingReminderMessages = state.pendingReminderMessages || {};
+          state.pendingReminderMessages[thread.id] = state.pendingReminderMessages[thread.id] || [];
+          state.pendingReminderMessages[thread.id].push(sentMsg.id);
+        }
+        await electionRepository.saveProject(project);
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * 處理論壇新貼文建立事件 (參選帖自動登記或無標籤/多標籤一次提醒)
    *
    * @param thread 新建之論壇討論串
    */
@@ -1277,12 +1378,25 @@ export class ElectionService {
     const isSystemPost = list.some(({ state }) => state.announcementThreadId === thread.id || state.voteThreadId === thread.id);
     if (isSystemPost) return;
 
-    let ownerId: string | null = thread.ownerId || null;
-    if (!ownerId) {
-      const starter = await thread.fetchStarterMessage().catch(() => null);
-      ownerId = starter?.author?.id || null;
-    }
+    const ownerId = await this.resolveThreadOwnerId(thread);
     if (ownerId && ownerId === thread.client.user?.id) return;
+
+    const appliedTags = thread.appliedTags || [];
+    const taggedOptions = list.map((l) => l.state.config.electionTag).filter((t): t is string => Boolean(t));
+
+    // 規則 4：一開始有多個標籤，於第一則評論進行一次艾特提醒，直到移除到只剩一個標籤才自動登記
+    if (appliedTags.length > 1 && taggedOptions.length > 0) {
+      if (ownerId) {
+        await this.sendThreadTagReminder(
+          thread,
+          list[0].project.projectName,
+          list[0].electionName,
+          'initial',
+          `<@${ownerId}> 您選擇了多個標籤！請移除多餘標籤並僅保留一個選舉標籤（**${taggedOptions.join(' / ')}**），完成後系統將自動為您完成候選人登記。`
+        );
+      }
+      return;
+    }
 
     const matched = await this.resolveMatchingElectionForThread(thread, list);
     if (matched) {
@@ -1292,30 +1406,20 @@ export class ElectionService {
       return;
     }
 
-    const taggedOptions = list.map((l) => l.state.config.electionTag).filter((t): t is string => Boolean(t));
-
+    // 規則 1：沒有選擇標籤，於第一則評論進行一次艾特提醒
     if (taggedOptions.length > 0 && ownerId) {
-      const lockKey = RedisKeys.Lock.electionTransition(`${thread.guildId}:${list[0].project.projectName}`);
-      await lockService
-        .runWithLock({ lockKey, ttlMs: 5000, releaseOnSuccess: true }, async () => {
-          const project = await electionRepository.getProject(list[0].project.guildId, list[0].project.projectName);
-          if (!project) return;
-          const firstState = project.elections[list[0].electionName];
-          if (!firstState || firstState.remindedThreadIds.includes(thread.id)) return;
-
-          firstState.remindedThreadIds.push(thread.id);
-          await electionRepository.saveProject(project);
-
-          await thread.send({
-            content: `<@${ownerId}> 您尚未選擇對應的選舉標籤！請為本貼文加上標籤：**${taggedOptions.join(' / ')}**，添加後 1 秒內系統將自動為您完成候選人登記。`,
-          });
-        })
-        .catch(() => {});
+      await this.sendThreadTagReminder(
+        thread,
+        list[0].project.projectName,
+        list[0].electionName,
+        'initial',
+        `<@${ownerId}> 您尚未選擇對應的選舉標籤！請為本貼文加上標籤：**${taggedOptions.join(' / ')}**，添加後 1 秒內系統將自動為您完成候選人登記。`
+      );
     }
   }
 
   /**
-   * 處理論壇貼文標籤更新事件 (補上 election_tag 1 秒後自動補登)
+   * 處理論壇貼文標籤更新事件 (支援補選標籤自動登記、多標籤保留新標籤、與中途摘除標籤二次提醒)
    *
    * @param oldThread 更新前的討論串
    * @param newThread 更新後的討論串
@@ -1325,10 +1429,71 @@ export class ElectionService {
 
     const oldTags = oldThread.appliedTags || [];
     const newTags = newThread.appliedTags || [];
-    const tagsChanged = oldTags.length !== newTags.length || newTags.some((id) => !oldTags.includes(id));
+    const tagsChanged =
+      oldTags.length !== newTags.length ||
+      newTags.some((id) => !oldTags.includes(id)) ||
+      oldTags.some((id) => !newTags.includes(id));
     if (!tagsChanged) return;
 
-    const matched = await this.resolveMatchingElectionForThread(newThread);
+    const list = await this.findRegisteringElectionsInForum(newThread.guildId, newThread.parentId);
+    if (list.length === 0) return;
+
+    const isSystemPost = list.some(
+      ({ state }) => state.announcementThreadId === newThread.id || state.voteThreadId === newThread.id
+    );
+    if (isSystemPost) return;
+
+    const taggedOptions = list.map((l) => l.state.config.electionTag).filter((t): t is string => Boolean(t));
+
+    // 規則 3：在已有標籤的情況下中途添加了新標籤，移除舊的只保留新的標籤
+    if (oldTags.length >= 1 && newTags.length > oldTags.length) {
+      const addedTags = newTags.filter((id) => !oldTags.includes(id));
+      if (addedTags.length > 0) {
+        const keepTag = addedTags[addedTags.length - 1];
+        await newThread.setAppliedTags([keepTag]).catch(() => {});
+        return;
+      }
+    }
+
+    // 規則 2：中途摘掉了標籤而沒選擇新的標籤 (標籤歸零)
+    if (oldTags.length > 0 && newTags.length === 0 && taggedOptions.length > 0) {
+      DynamicTimerManager.cancel(`election:cand:${newThread.id}`);
+
+      // 若原先已登記於登記中選舉，暫時移除該無效登記（待重新選上標籤後可再登記）
+      const registeredItem = list.find(({ state }) => state.candidates.some((c) => c.threadId === newThread.id));
+      if (registeredItem) {
+        const lockKey = RedisKeys.Lock.electionTransition(`${newThread.guildId}:${registeredItem.project.projectName}`);
+        await lockService
+          .runWithLock({ lockKey, ttlMs: 5000, releaseOnSuccess: true }, async () => {
+            const project = await electionRepository.getProject(newThread.guildId, registeredItem.project.projectName);
+            if (!project) return;
+            const state = project.elections[registeredItem.electionName];
+            if (!state || state.phase !== 'registering') return;
+            state.candidates = state.candidates.filter((c) => c.threadId !== newThread.id);
+            await electionRepository.saveProject(project);
+          })
+          .catch(() => {});
+      }
+
+      const ownerId = await this.resolveThreadOwnerId(newThread);
+      if (ownerId && ownerId !== newThread.client.user?.id) {
+        await this.sendThreadTagReminder(
+          newThread,
+          list[0].project.projectName,
+          list[0].electionName,
+          'removed',
+          `<@${ownerId}> 您移除了選舉標籤且尚未選擇新的標籤！請重新選擇標籤：**${taggedOptions.join(' / ')}**，否則登記時間結束後將視為無效參選人。`
+        );
+      }
+      return;
+    }
+
+    // 若仍有多個標籤且非「有標籤時新增」情境，暫不自動登記
+    if (newTags.length > 1 && taggedOptions.length > 0) {
+      return;
+    }
+
+    const matched = await this.resolveMatchingElectionForThread(newThread, list);
     if (!matched) return;
 
     DynamicTimerManager.schedule(`election:cand:${newThread.id}`, new Date(Date.now() + 1000), async () => {
@@ -1419,6 +1584,24 @@ export class ElectionService {
    */
   private async enterVotingPhase(guild: Guild, state: IElectionInstanceState): Promise<void> {
     state.phase = 'voting';
+
+    // 登記時間結束，清理仍未完成有效登記的標籤提醒訊息（即無效參選人）
+    if (state.pendingReminderMessages) {
+      const validThreadIds = new Set(state.candidates.filter((c) => !c.withdrawn).map((c) => c.threadId));
+      for (const [threadId, messageIds] of Object.entries(state.pendingReminderMessages)) {
+        if (validThreadIds.has(threadId)) continue;
+        const thread = guild.channels.cache.get(threadId) || (await guild.channels.fetch(threadId).catch(() => null));
+        if (thread && thread.isThread()) {
+          for (const msgId of messageIds) {
+            const msg = await thread.messages.fetch(msgId).catch(() => null);
+            if (msg) {
+              await msg.delete().catch(() => {});
+            }
+          }
+        }
+      }
+      state.pendingReminderMessages = undefined;
+    }
 
     const forumChannel = await this.fetchForumChannel(guild, state.config.electionChannelId);
     if (!forumChannel) return;
@@ -1678,7 +1861,8 @@ export class ElectionService {
       return;
     }
 
-    const resolution = resolveElectionWinners(activeCandidates, counts, state.config.voting);
+    const electorSeats = state.config.electorNumber ?? state.config.voting;
+    const resolution = resolveElectionWinners(activeCandidates, counts, electorSeats);
 
     if (resolution.tiedCandidates.length > 0) {
       state.phase = 'tie_breaking';
@@ -1749,7 +1933,8 @@ export class ElectionService {
     const tiedNumbers = state.tiedCandidateNumbers || [];
     const tiedCandidates = state.candidates.filter((c) => tiedNumbers.includes(c.candidateNumber));
     const activeCount = state.candidates.filter((c) => !c.withdrawn).length;
-    const seats = Math.min(state.config.voting, activeCount);
+    const electorSeats = state.config.electorNumber ?? state.config.voting;
+    const seats = Math.min(electorSeats, activeCount);
     const remainingSeats = Math.max(1, seats - (state.confirmedWinnerNumbers?.length || 0));
 
     const shuffled = fisherYatesShuffle(tiedCandidates);
@@ -1842,7 +2027,8 @@ export class ElectionService {
         if (state.drawMessageId && interaction.channel && 'messages' in interaction.channel) {
           const drawMsg = await interaction.channel.messages.fetch(state.drawMessageId).catch(() => null);
           if (drawMsg) {
-            const seats = Math.min(state.config.voting, state.candidates.filter((c) => !c.withdrawn).length);
+            const electorSeats = state.config.electorNumber ?? state.config.voting;
+            const seats = Math.min(electorSeats, state.candidates.filter((c) => !c.withdrawn).length);
             const remainingSeats = seats - (state.confirmedWinnerNumbers?.length || 0);
             const updatedEmbed = new EmbedBuilder()
               .setTitle('⚖️ 平票抽籤通知')

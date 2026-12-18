@@ -52,6 +52,9 @@ export const electionStartCommand: ICommand = {
         .setDescription('發送發起公告、投票公告與選舉結果的文字或公告頻道')
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
         .setRequired(false)
+    )
+    .addAttachmentOption((option) =>
+      option.setName('event_image').setDescription('Discord 伺服器活動封面圖片 (可選)').setRequired(false)
     ),
 
   annotations: ['選舉系統', '發起排程'],
@@ -75,6 +78,7 @@ export const electionStartCommand: ICommand = {
     const action = interaction.options.getString('action', true) as ElectionAction;
     const startDay = interaction.options.getString('start_day');
     const announcementChannel = interaction.options.getChannel('announcement_channel');
+    const eventImage = interaction.options.getAttachment('event_image');
 
     await interaction.deferReply({ ephemeral: action === 'on' });
 
@@ -86,6 +90,8 @@ export const electionStartCommand: ICommand = {
       electionChooseRaw: electionChoose,
       startDay,
       announcementChannelId: announcementChannel?.id,
+      eventImageUrl: eventImage?.url,
+      eventImageContentType: eventImage?.contentType,
     });
 
     await interaction.editReply({
