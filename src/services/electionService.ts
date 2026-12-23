@@ -562,8 +562,13 @@ export class ElectionService {
     const manageRoles = Array.from(new Set(configs.flatMap((c) => c.manageRoleIds)));
     this.assertCanManageElection(interaction, manageRoles);
 
-    if (params.eventImageUrl && params.eventImageContentType && !params.eventImageContentType.startsWith('image/')) {
-      throw new AppError('event_image 必須為圖片檔案（例如 PNG、JPG、WEBP）！', 400);
+    const supportedEventImageTypes = ['image/png', 'image/jpeg', 'image/webp'];
+    if (
+      params.eventImageUrl &&
+      params.eventImageContentType &&
+      !supportedEventImageTypes.includes(params.eventImageContentType.toLowerCase())
+    ) {
+      throw new AppError('event_image 僅支援 PNG、JPG/JPEG 或 WEBP 格式的圖片檔案！', 400);
     }
 
     const sessionId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -875,6 +880,7 @@ export class ElectionService {
       createdAt: new Date().toISOString(),
     };
 
+    let eventStatusText = '（未在伺服器環境中建立）';
     if (interaction.guild) {
       const electionStates = Object.values(electionsMap);
       const earliestRegStart = Math.min(...electionStates.map((s) => s.registrationStartAtMs));
@@ -888,15 +894,17 @@ export class ElectionService {
           name: project.projectName.slice(0, 100),
           privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
           entityType: GuildScheduledEventEntityType.External,
-          entityMetadata: { location: '请进入选举类别' },
+          entityMetadata: { location: '請進入選舉類別' },
           scheduledStartTime,
           scheduledEndTime,
           description: channelLinks.slice(0, 1000),
           image: project.eventImageUrl || undefined,
         });
         project.scheduledEventId = createdEvent.id;
+        eventStatusText = `已同步建立伺服器活動：[點擊查看活動](${createdEvent.url})`;
       } catch (err: any) {
         console.warn(`[ElectionService] 自動建立伺服器活動失敗 (${project.projectName}):`, err.message);
+        eventStatusText = `自動建立伺服器活動失敗（請確認機器人具備「管理活動 (ManageEvents)」權限或封面圖片格式正確）：${err.message}`;
       }
     }
 
@@ -912,7 +920,11 @@ export class ElectionService {
           .setTitle('🗳️ 選舉項目已正式排程啟動')
           .setColor(0x00ffcc)
           .setDescription(
-            `選舉項目 **${project.projectName}** 已成功建立！系統將依據各選舉設定的東八區時間自動執行公告、參選登記、投票開票與歸檔。`
+            [
+              `選舉項目 **${project.projectName}** 已成功建立！系統將依據各選舉設定的東八區時間自動執行公告、參選登記、投票開票與歸檔。`,
+              '',
+              `伺服器活動狀態：${eventStatusText}`,
+            ].join('\n')
           )
           .setTimestamp(),
       ],
@@ -1271,12 +1283,16 @@ export class ElectionService {
           return;
         }
 
+        if (state.candidates.some((c) => c.threadId === thread.id && c.withdrawn)) {
+          return;
+        }
+
         if (state.candidates.some((c) => c.userId === ownerId && !c.withdrawn)) {
           await thread.send(`<@${ownerId}> 您已在本場選舉「${electionName}」登記為候選人，無需重複登記。`).catch(() => {});
           return;
         }
 
-        const candidateNumber = state.candidates.length + 1;
+        const candidateNumber = Math.max(0, ...state.candidates.map((c) => c.candidateNumber)) + 1;
         const candidate: IElectionCandidate = {
           candidateNumber,
           userId: ownerId,
@@ -1287,9 +1303,6 @@ export class ElectionService {
           withdrawn: false,
         };
 
-        state.candidates.push(candidate);
-        await electionRepository.saveProject(project);
-
         const chineseNum = toChineseNumber(candidateNumber);
         const withdrawRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
@@ -1298,10 +1311,14 @@ export class ElectionService {
             .setStyle(ButtonStyle.Danger)
         );
 
-        await thread.send({
+        const regMsg = await thread.send({
           content: `已自动登记为第${chineseNum}号候选人（${electionName}）`,
           components: [withdrawRow],
         });
+        candidate.registrationMessageId = regMsg.id;
+
+        state.candidates.push(candidate);
+        await electionRepository.saveProject(project);
       })
       .catch((err) => {
         console.error(`[ElectionService] 自動登記候選人失敗 (${thread.id}):`, err.message);
@@ -1419,6 +1436,38 @@ export class ElectionService {
   }
 
   /**
+   * 上鎖並移除尚未退選候選人之登記紀錄與原登記通知訊息
+   *
+   * @param thread 候選人參選討論串
+   * @param projectName 選舉項目名稱
+   * @param electionName 選舉名稱
+   */
+  private async removePendingCandidateRegistration(
+    thread: AnyThreadChannel,
+    projectName: string,
+    electionName: string
+  ): Promise<void> {
+    if (!thread.guildId) return;
+    const lockKey = RedisKeys.Lock.electionTransition(`${thread.guildId}:${projectName}`);
+    await lockService
+      .runWithLock({ lockKey, ttlMs: 5000, releaseOnSuccess: true }, async () => {
+        const project = await electionRepository.getProject(thread.guildId, projectName);
+        if (!project) return;
+        const state = project.elections[electionName];
+        if (!state || state.phase !== 'registering') return;
+        const targetCandidate = state.candidates.find((c) => c.threadId === thread.id);
+        if (!targetCandidate || targetCandidate.withdrawn) return;
+
+        if (targetCandidate.registrationMessageId) {
+          await thread.messages.delete(targetCandidate.registrationMessageId).catch(() => {});
+        }
+        state.candidates = state.candidates.filter((c) => c.threadId !== thread.id);
+        await electionRepository.saveProject(project);
+      })
+      .catch(() => {});
+  }
+
+  /**
    * 處理論壇貼文標籤更新事件 (支援補選標籤自動登記、多標籤保留新標籤、與中途摘除標籤二次提醒)
    *
    * @param oldThread 更新前的討論串
@@ -1445,12 +1494,27 @@ export class ElectionService {
 
     const taggedOptions = list.map((l) => l.state.config.electionTag).filter((t): t is string => Boolean(t));
 
-    // 規則 3：在已有標籤的情況下中途添加了新標籤，移除舊的只保留新的標籤
-    if (oldTags.length >= 1 && newTags.length > oldTags.length) {
-      const addedTags = newTags.filter((id) => !oldTags.includes(id));
-      if (addedTags.length > 0) {
-        const keepTag = addedTags[addedTags.length - 1];
-        await newThread.setAppliedTags([keepTag]).catch(() => {});
+    // 規則 3：僅在論壇選舉有設定 electionTag 且新增的標籤屬於選舉標籤時，才移除舊選舉標籤並保留新標籤
+    if (taggedOptions.length > 0 && oldTags.length >= 1 && newTags.length > oldTags.length) {
+      const forumChannel = await this.fetchForumChannel(newThread.guild, newThread.parentId);
+      if (forumChannel) {
+        const electionTagIds = new Set(forumChannel.availableTags.filter((t) => taggedOptions.includes(t.name)).map((t) => t.id));
+        const addedElectionTags = newTags.filter((id) => !oldTags.includes(id) && electionTagIds.has(id));
+        if (addedElectionTags.length > 0) {
+          const keepElectionTag = addedElectionTags[addedElectionTags.length - 1];
+          const nonElectionTags = newTags.filter((id) => !electionTagIds.has(id));
+          await newThread.setAppliedTags([...nonElectionTags, keepElectionTag]).catch(() => {});
+          return;
+        }
+      }
+    }
+
+    // 檢查是否曾於本論壇登記中選舉登記過
+    const registeredItem = list.find(({ state }) => state.candidates.some((c) => c.threadId === newThread.id));
+    if (registeredItem) {
+      const existingCandidate = registeredItem.state.candidates.find((c) => c.threadId === newThread.id);
+      if (existingCandidate?.withdrawn) {
+        // 已主動撤銷登記者，禁止透過拔/換標籤繞過「僅可撤銷一次」限制
         return;
       }
     }
@@ -1459,20 +1523,8 @@ export class ElectionService {
     if (oldTags.length > 0 && newTags.length === 0 && taggedOptions.length > 0) {
       DynamicTimerManager.cancel(`election:cand:${newThread.id}`);
 
-      // 若原先已登記於登記中選舉，暫時移除該無效登記（待重新選上標籤後可再登記）
-      const registeredItem = list.find(({ state }) => state.candidates.some((c) => c.threadId === newThread.id));
       if (registeredItem) {
-        const lockKey = RedisKeys.Lock.electionTransition(`${newThread.guildId}:${registeredItem.project.projectName}`);
-        await lockService
-          .runWithLock({ lockKey, ttlMs: 5000, releaseOnSuccess: true }, async () => {
-            const project = await electionRepository.getProject(newThread.guildId, registeredItem.project.projectName);
-            if (!project) return;
-            const state = project.elections[registeredItem.electionName];
-            if (!state || state.phase !== 'registering') return;
-            state.candidates = state.candidates.filter((c) => c.threadId !== newThread.id);
-            await electionRepository.saveProject(project);
-          })
-          .catch(() => {});
+        await this.removePendingCandidateRegistration(newThread, registeredItem.project.projectName, registeredItem.electionName);
       }
 
       const ownerId = await this.resolveThreadOwnerId(newThread);
@@ -1488,7 +1540,29 @@ export class ElectionService {
       return;
     }
 
-    // 若仍有多個標籤且非「有標籤時新增」情境，暫不自動登記
+    // 若貼文已登記在某選舉，但標籤切換成其他選舉標籤時，先移除舊未退選登記再重新匹配
+    if (registeredItem && taggedOptions.length > 0) {
+      const forumChannel = await this.fetchForumChannel(newThread.guild, newThread.parentId);
+      const oldTagName = registeredItem.state.config.electionTag;
+      const stillMatchesOld =
+        !oldTagName || Boolean(forumChannel?.availableTags.some((t) => newTags.includes(t.id) && t.name === oldTagName));
+
+      if (!stillMatchesOld) {
+        await this.removePendingCandidateRegistration(newThread, registeredItem.project.projectName, registeredItem.electionName);
+
+        // 重新拉取最新登記中清單以匹配新標籤所屬選舉
+        const refreshedList = await this.findRegisteringElectionsInForum(newThread.guildId, newThread.parentId);
+        const newMatched = await this.resolveMatchingElectionForThread(newThread, refreshedList);
+        if (newMatched) {
+          DynamicTimerManager.schedule(`election:cand:${newThread.id}`, new Date(Date.now() + 1000), async () => {
+            await this.registerCandidateFromThread(newThread, newMatched.project.projectName, newMatched.electionName);
+          });
+        }
+        return;
+      }
+    }
+
+    // 若仍有多個標籤，暫不自動登記
     if (newTags.length > 1 && taggedOptions.length > 0) {
       return;
     }
@@ -1585,24 +1659,6 @@ export class ElectionService {
   private async enterVotingPhase(guild: Guild, state: IElectionInstanceState): Promise<void> {
     state.phase = 'voting';
 
-    // 登記時間結束，清理仍未完成有效登記的標籤提醒訊息（即無效參選人）
-    if (state.pendingReminderMessages) {
-      const validThreadIds = new Set(state.candidates.filter((c) => !c.withdrawn).map((c) => c.threadId));
-      for (const [threadId, messageIds] of Object.entries(state.pendingReminderMessages)) {
-        if (validThreadIds.has(threadId)) continue;
-        const thread = guild.channels.cache.get(threadId) || (await guild.channels.fetch(threadId).catch(() => null));
-        if (thread && thread.isThread()) {
-          for (const msgId of messageIds) {
-            const msg = await thread.messages.fetch(msgId).catch(() => null);
-            if (msg) {
-              await msg.delete().catch(() => {});
-            }
-          }
-        }
-      }
-      state.pendingReminderMessages = undefined;
-    }
-
     const forumChannel = await this.fetchForumChannel(guild, state.config.electionChannelId);
     if (!forumChannel) return;
 
@@ -1636,6 +1692,7 @@ export class ElectionService {
           `📥 仅限 <@&${state.config.pollRoleId}> 投票`,
           `⏱️ 期限为 <t:${pollEndUnix}:F> (<t:${pollEndUnix}:R>)`,
           `🔢 仅投给 ${state.config.voting} 位`,
+          `胜选名额：${state.config.electorNumber ?? state.config.voting} 位`,
           `↩️ 允许改票`,
           `㊙️ 匿名投票`,
         ];
@@ -1686,6 +1743,60 @@ export class ElectionService {
     } catch (err: any) {
       console.error(`[ElectionService] 建立投票所貼文失敗 (${state.config.electionName}):`, err.message);
     }
+
+    await this.cleanupPendingReminderMessages(guild, state);
+  }
+
+  /**
+   * 登記時間結束後清理無效參選人的標籤提醒訊息（避免同論壇多選舉誤刪）
+   *
+   * @param guild Discord 伺服器實例
+   * @param state 剛進入投票階段的選舉實例狀態
+   */
+  private async cleanupPendingReminderMessages(guild: Guild, state: IElectionInstanceState): Promise<void> {
+    if (!state.pendingReminderMessages || Object.keys(state.pendingReminderMessages).length === 0) {
+      state.pendingReminderMessages = undefined;
+      return;
+    }
+
+    const allProjects = await electionRepository.getAllActiveProjects();
+    const sameForumStates: IElectionInstanceState[] = [];
+    for (const p of allProjects) {
+      if (p.guildId !== guild.id) continue;
+      for (const s of Object.values(p.elections)) {
+        if (s.config.electionChannelId === state.config.electionChannelId) {
+          sameForumStates.push(s);
+        }
+      }
+    }
+
+    const hasOtherRegistering = sameForumStates.some(
+      (s) => s.config.electionName !== state.config.electionName && s.phase === 'registering'
+    );
+    if (hasOtherRegistering) {
+      return;
+    }
+
+    const allValidThreadIds = new Set<string>();
+    for (const s of [...sameForumStates, state]) {
+      for (const c of s.candidates) {
+        if (!c.withdrawn) {
+          allValidThreadIds.add(c.threadId);
+        }
+      }
+    }
+
+    for (const [threadId, messageIds] of Object.entries(state.pendingReminderMessages)) {
+      if (allValidThreadIds.has(threadId)) continue;
+      const thread = guild.channels.cache.get(threadId) || (await guild.channels.fetch(threadId).catch(() => null));
+      if (thread && thread.isThread()) {
+        for (const msgId of messageIds) {
+          await thread.messages.delete(msgId).catch(() => {});
+        }
+      }
+    }
+
+    state.pendingReminderMessages = undefined;
   }
 
   /**
@@ -1834,6 +1945,7 @@ export class ElectionService {
               `📥 仅限 <@&${state.config.pollRoleId}> 投票`,
               `⏱️ 期限为 <t:${pollEndUnix}:F>`,
               `🔢 仅投给 ${state.config.voting} 位`,
+              `胜选名额：${state.config.electorNumber ?? state.config.voting} 位`,
               `↩️ 允许改票`,
               `㊙️ 匿名投票`,
             ]);
@@ -2273,6 +2385,7 @@ export class ElectionService {
         `📥 仅限 <@&${state.config.pollRoleId}> 投票`,
         `⏱️ 期限为 <t:${pollEndUnix}:F>`,
         `🔢 仅投给 ${state.config.voting} 位`,
+        `胜选名额：${state.config.electorNumber ?? state.config.voting} 位`,
         `↩️ 允许改票`,
         `㊙️ 匿名投票`,
       ]);

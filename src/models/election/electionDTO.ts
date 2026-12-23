@@ -100,6 +100,8 @@ export interface IElectionCandidate {
   threadId: string;
   /** 參選貼文連結 */
   threadUrl: string;
+  /** 自動登記通知訊息 ID (供移除標籤時清理) */
+  registrationMessageId?: string;
   /** 是否已撤銷登記 (退出選舉) */
   withdrawn: boolean;
 }
