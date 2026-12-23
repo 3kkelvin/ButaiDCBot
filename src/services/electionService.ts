@@ -1016,7 +1016,7 @@ export class ElectionService {
 
               // 階段 2: registering -> voting
               if (state.phase === 'registering' && now >= state.pollStartAtMs) {
-                await this.enterVotingPhase(guild, state);
+                await this.enterVotingPhase(guild, project, state);
                 if (!startedPollChannelIds.includes(state.config.electionChannelId)) {
                   startedPollChannelIds.push(state.config.electionChannelId);
                 }
@@ -1382,6 +1382,20 @@ export class ElectionService {
   }
 
   /**
+   * 取得論壇頻道內符合登記中選舉設定的標籤 ID 集合
+   *
+   * @param guild Discord 伺服器實例
+   * @param forumId 論壇頻道 ID
+   * @param taggedOptions 登記中選舉設定的標籤名稱陣列
+   */
+  private async getElectionTagIdsInForum(guild: Guild, forumId: string, taggedOptions: string[]): Promise<Set<string>> {
+    if (taggedOptions.length === 0) return new Set();
+    const forumChannel = await this.fetchForumChannel(guild, forumId);
+    if (!forumChannel) return new Set();
+    return new Set(forumChannel.availableTags.filter((t) => taggedOptions.includes(t.name)).map((t) => t.id));
+  }
+
+  /**
    * 處理論壇新貼文建立事件 (參選帖自動登記或無標籤/多標籤一次提醒)
    *
    * @param thread 新建之論壇討論串
@@ -1400,16 +1414,18 @@ export class ElectionService {
 
     const appliedTags = thread.appliedTags || [];
     const taggedOptions = list.map((l) => l.state.config.electionTag).filter((t): t is string => Boolean(t));
+    const electionTagIds = await this.getElectionTagIdsInForum(thread.guild, thread.parentId, taggedOptions);
+    const appliedElectionTags = appliedTags.filter((id) => electionTagIds.has(id));
 
-    // 規則 4：一開始有多個標籤，於第一則評論進行一次艾特提醒，直到移除到只剩一個標籤才自動登記
-    if (appliedTags.length > 1 && taggedOptions.length > 0) {
+    // 規則 4：一開始有多個選舉標籤，於第一則評論進行一次艾特提醒，直到移除到只剩一個選舉標籤才自動登記
+    if (appliedElectionTags.length > 1 && taggedOptions.length > 0) {
       if (ownerId) {
         await this.sendThreadTagReminder(
           thread,
           list[0].project.projectName,
           list[0].electionName,
           'initial',
-          `<@${ownerId}> 您選擇了多個標籤！請移除多餘標籤並僅保留一個選舉標籤（**${taggedOptions.join(' / ')}**），完成後系統將自動為您完成候選人登記。`
+          `<@${ownerId}> 您選擇了多個選舉標籤！請移除多餘標籤並僅保留一個選舉標籤（**${taggedOptions.join(' / ')}**），完成後系統將自動為您完成候選人登記。`
         );
       }
       return;
@@ -1493,19 +1509,18 @@ export class ElectionService {
     if (isSystemPost) return;
 
     const taggedOptions = list.map((l) => l.state.config.electionTag).filter((t): t is string => Boolean(t));
+    const electionTagIds = await this.getElectionTagIdsInForum(newThread.guild, newThread.parentId, taggedOptions);
+    const oldElectionTags = oldTags.filter((id) => electionTagIds.has(id));
+    const newElectionTags = newTags.filter((id) => electionTagIds.has(id));
 
     // 規則 3：僅在論壇選舉有設定 electionTag 且新增的標籤屬於選舉標籤時，才移除舊選舉標籤並保留新標籤
     if (taggedOptions.length > 0 && oldTags.length >= 1 && newTags.length > oldTags.length) {
-      const forumChannel = await this.fetchForumChannel(newThread.guild, newThread.parentId);
-      if (forumChannel) {
-        const electionTagIds = new Set(forumChannel.availableTags.filter((t) => taggedOptions.includes(t.name)).map((t) => t.id));
-        const addedElectionTags = newTags.filter((id) => !oldTags.includes(id) && electionTagIds.has(id));
-        if (addedElectionTags.length > 0) {
-          const keepElectionTag = addedElectionTags[addedElectionTags.length - 1];
-          const nonElectionTags = newTags.filter((id) => !electionTagIds.has(id));
-          await newThread.setAppliedTags([...nonElectionTags, keepElectionTag]).catch(() => {});
-          return;
-        }
+      const addedElectionTags = newTags.filter((id) => !oldTags.includes(id) && electionTagIds.has(id));
+      if (addedElectionTags.length > 0) {
+        const keepElectionTag = addedElectionTags[addedElectionTags.length - 1];
+        const nonElectionTags = newTags.filter((id) => !electionTagIds.has(id));
+        await newThread.setAppliedTags([...nonElectionTags, keepElectionTag]).catch(() => {});
+        return;
       }
     }
 
@@ -1519,8 +1534,8 @@ export class ElectionService {
       }
     }
 
-    // 規則 2：中途摘掉了標籤而沒選擇新的標籤 (標籤歸零)
-    if (oldTags.length > 0 && newTags.length === 0 && taggedOptions.length > 0) {
+    // 規則 2：中途摘掉了選舉標籤而沒選擇新的選舉標籤 (選舉標籤歸零)
+    if (oldElectionTags.length > 0 && newElectionTags.length === 0 && taggedOptions.length > 0) {
       DynamicTimerManager.cancel(`election:cand:${newThread.id}`);
 
       if (registeredItem) {
@@ -1562,8 +1577,8 @@ export class ElectionService {
       }
     }
 
-    // 若仍有多個標籤，暫不自動登記
-    if (newTags.length > 1 && taggedOptions.length > 0) {
+    // 若仍有多個選舉標籤，暫不自動登記
+    if (newElectionTags.length > 1 && taggedOptions.length > 0) {
       return;
     }
 
@@ -1654,9 +1669,10 @@ export class ElectionService {
    * 進入投票階段：建立並鎖定投票所貼文與選單/撤銷按鈕
    *
    * @param guild Discord 伺服器實例
+   * @param project 所屬選舉專案實體
    * @param state 單一選舉執行狀態
    */
-  private async enterVotingPhase(guild: Guild, state: IElectionInstanceState): Promise<void> {
+  private async enterVotingPhase(guild: Guild, project: IElectionProject, state: IElectionInstanceState): Promise<void> {
     state.phase = 'voting';
 
     const forumChannel = await this.fetchForumChannel(guild, state.config.electionChannelId);
@@ -1744,59 +1760,76 @@ export class ElectionService {
       console.error(`[ElectionService] 建立投票所貼文失敗 (${state.config.electionName}):`, err.message);
     }
 
-    await this.cleanupPendingReminderMessages(guild, state);
+    await this.cleanupPendingReminderMessages(guild, project, state);
   }
 
   /**
-   * 登記時間結束後清理無效參選人的標籤提醒訊息（避免同論壇多選舉誤刪）
+   * 登記時間結束後清理無效參選人的標籤提醒訊息（支援同論壇多選舉延後一併清理）
    *
    * @param guild Discord 伺服器實例
-   * @param state 剛進入投票階段的選舉實例狀態
+   * @param currentProject 當前進行鎖定更新的選舉專案
+   * @param currentState 剛進入投票階段的選舉實例狀態
    */
-  private async cleanupPendingReminderMessages(guild: Guild, state: IElectionInstanceState): Promise<void> {
-    if (!state.pendingReminderMessages || Object.keys(state.pendingReminderMessages).length === 0) {
-      state.pendingReminderMessages = undefined;
-      return;
-    }
-
+  private async cleanupPendingReminderMessages(
+    guild: Guild,
+    currentProject: IElectionProject,
+    currentState: IElectionInstanceState
+  ): Promise<void> {
     const allProjects = await electionRepository.getAllActiveProjects();
-    const sameForumStates: IElectionInstanceState[] = [];
+    const sameForumEntries: Array<{ project: IElectionProject; state: IElectionInstanceState }> = [];
+
     for (const p of allProjects) {
       if (p.guildId !== guild.id) continue;
-      for (const s of Object.values(p.elections)) {
-        if (s.config.electionChannelId === state.config.electionChannelId) {
-          sameForumStates.push(s);
+      const targetProject = p.projectName === currentProject.projectName ? currentProject : p;
+      for (const s of Object.values(targetProject.elections)) {
+        if (s.config.electionChannelId === currentState.config.electionChannelId) {
+          sameForumEntries.push({ project: targetProject, state: s });
         }
       }
     }
 
-    const hasOtherRegistering = sameForumStates.some(
-      (s) => s.config.electionName !== state.config.electionName && s.phase === 'registering'
-    );
+    const hasOtherRegistering = sameForumEntries.some((entry) => entry.state.phase === 'registering');
     if (hasOtherRegistering) {
       return;
     }
 
     const allValidThreadIds = new Set<string>();
-    for (const s of [...sameForumStates, state]) {
-      for (const c of s.candidates) {
+    for (const entry of sameForumEntries) {
+      for (const c of entry.state.candidates) {
         if (!c.withdrawn) {
           allValidThreadIds.add(c.threadId);
         }
       }
     }
 
-    for (const [threadId, messageIds] of Object.entries(state.pendingReminderMessages)) {
-      if (allValidThreadIds.has(threadId)) continue;
-      const thread = guild.channels.cache.get(threadId) || (await guild.channels.fetch(threadId).catch(() => null));
-      if (thread && thread.isThread()) {
-        for (const msgId of messageIds) {
-          await thread.messages.delete(msgId).catch(() => {});
+    const modifiedExternalProjects = new Map<string, IElectionProject>();
+
+    for (const entry of sameForumEntries) {
+      const pending = entry.state.pendingReminderMessages;
+      if (!pending || Object.keys(pending).length === 0) {
+        entry.state.pendingReminderMessages = undefined;
+        continue;
+      }
+
+      for (const [threadId, messageIds] of Object.entries(pending)) {
+        if (allValidThreadIds.has(threadId)) continue;
+        const thread = guild.channels.cache.get(threadId) || (await guild.channels.fetch(threadId).catch(() => null));
+        if (thread && thread.isThread()) {
+          for (const msgId of messageIds) {
+            await thread.messages.delete(msgId).catch(() => {});
+          }
         }
+      }
+
+      entry.state.pendingReminderMessages = undefined;
+      if (entry.project.projectName !== currentProject.projectName) {
+        modifiedExternalProjects.set(entry.project.projectName, entry.project);
       }
     }
 
-    state.pendingReminderMessages = undefined;
+    for (const extProject of modifiedExternalProjects.values()) {
+      await electionRepository.saveProject(extProject);
+    }
   }
 
   /**
