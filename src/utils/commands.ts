@@ -14,6 +14,9 @@ import { forumPollCommand } from '../controllers/forumPollCommand';
 import { welcomeCommand } from '../controllers/welcomeCommand';
 import { ticketCommand } from '../controllers/ticketCommand';
 import { backToTopCommand } from '../controllers/backToTopCommand';
+import { electionCommand } from '../controllers/electionCommand';
+import { electionStartCommand } from '../controllers/electionStartCommand';
+import { electionFileCommand } from '../controllers/electionFileCommand';
 
 /**
  * 系統 Slash 指令通用介面
@@ -46,6 +49,9 @@ export const commandsList: ICommand[] = [
   welcomeCommand as ICommand,
   ticketCommand as ICommand,
   backToTopCommand as ICommand,
+  electionCommand as ICommand,
+  electionStartCommand as ICommand,
+  electionFileCommand as ICommand,
 ];
 
 // 將指令轉化為以 name 為 Key 的 Map，方便 bot.ts 查詢路由

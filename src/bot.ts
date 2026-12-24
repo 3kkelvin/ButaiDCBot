@@ -9,6 +9,7 @@ import { setupMessageController } from './controllers/messageController';
 import { setupGuildMemberUpdateController } from './controllers/guildMemberUpdateController';
 import { setupThreadController } from './controllers/threadController';
 import { setupThreadCreateController } from './controllers/threadCreateController';
+import { setupThreadUpdateController } from './controllers/threadUpdateController';
 import { setupGuildMemberAddController } from './controllers/guildMemberAddController';
 import dns from 'dns';
 
@@ -46,6 +47,7 @@ setupMessageController(client);
 setupGuildMemberUpdateController(client);
 setupThreadController(client);
 setupThreadCreateController(client);
+setupThreadUpdateController(client);
 setupGuildMemberAddController(client);
 
 // 3. 登入 Discord
