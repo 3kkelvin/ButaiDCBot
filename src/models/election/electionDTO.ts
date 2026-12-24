@@ -22,6 +22,8 @@ export interface IElectionConfig {
   pollRoleId: string;
   /** 每位選民最多可投人數 (1~12) */
   voting: number;
+  /** 勝選名額人數 (1~12，可獲得 election_role 的人數，預設同 voting) */
+  electorNumber?: number;
   /** 進行選舉的論壇頻道 ID */
   electionChannelId: string;
   /** 選舉登記開啟時間 (東八區 HH:mm) */
@@ -60,6 +62,8 @@ export interface IElectionSetupDTO {
   pollRoleId?: string;
   /** 可投人數 (1~12) */
   voting?: number;
+  /** 勝選名額人數 (1~12) */
+  electorNumber?: number;
   /** 選舉論壇頻道 ID */
   electionChannelId?: string;
   /** 登記開啟時間 (HH:mm) */
@@ -96,6 +100,8 @@ export interface IElectionCandidate {
   threadId: string;
   /** 參選貼文連結 */
   threadUrl: string;
+  /** 自動登記通知訊息 ID (供移除標籤時清理) */
+  registrationMessageId?: string;
   /** 是否已撤銷登記 (退出選舉) */
   withdrawn: boolean;
 }
@@ -124,6 +130,10 @@ export interface IElectionInstanceState {
   candidates: IElectionCandidate[];
   /** 已發送標籤提醒的貼文 ID 清單 (避免重複提醒) */
   remindedThreadIds: string[];
+  /** 中途移除標籤後已發送二次提醒的貼文 ID 清單 (避免重複提醒) */
+  removedTagRemindedThreadIds?: string[];
+  /** 待清理的標籤提醒訊息 ID 對照表 (key: threadId, value: messageIds[]) */
+  pendingReminderMessages?: Record<string, string[]>;
   /** 匿名選票記錄 (key: voterUserId, value: candidateNumbers[]) */
   votes: Record<string, number[]>;
   /** 平票候選人編號清單 */
@@ -168,6 +178,10 @@ export interface IElectionProject {
   pingRoleIds: string[];
   /** 建立者 User ID */
   creatorId: string;
+  /** 選舉活動封面圖片 URL (可選) */
+  eventImageUrl?: string;
+  /** 自動建立的 Discord 伺服器活動 ID (可選) */
+  scheduledEventId?: string;
   /** 專案內包含的各選舉實例狀態 (key: electionName) */
   elections: Record<string, IElectionInstanceState>;
   /** 建立時間 (ISO8601) */
@@ -200,6 +214,8 @@ export interface IElectionWizardSession {
   postContent?: string;
   /** 艾特身分組 ID 清單 */
   pingRoleIds?: string[];
+  /** 選舉活動封面圖片 URL (可選) */
+  eventImageUrl?: string;
 }
 
 /**
